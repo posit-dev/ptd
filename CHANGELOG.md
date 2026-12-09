@@ -1,3 +1,10 @@
+## [1.46.1](https://github.com/posit-dev/ptd/compare/v1.46.0...v1.46.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* gate Grafana ingress forward-auth annotation on site opt-in ([3caa49c](https://github.com/posit-dev/ptd/commit/3caa49c303f879580265190400937931a1067cef))
+
 # [1.46.0](https://github.com/posit-dev/ptd/compare/v1.45.3...v1.46.0) (2026-11-25)
 
 
