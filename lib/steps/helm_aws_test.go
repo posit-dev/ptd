@@ -248,6 +248,66 @@ func TestGrafanaIngressValues(t *testing.T) {
 	})
 }
 
+// grafanaChartINI runs awsHelmGrafana in isolation and returns the rendered grafana.ini values.
+func grafanaChartINI(t *testing.T, sites map[string]types.SiteConfig) map[interface{}]interface{} {
+	t.Helper()
+	mocks := &helmAWSMocks{}
+	noopOpt := pulumi.Aliases(nil)
+	withAlias := func(string, string) pulumi.ResourceOption { return pulumi.Aliases(nil) }
+	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+		params := awsHelmParams{
+			compoundName: "wl01-staging",
+			trueName:     "wl01",
+			environment:  "staging",
+			cfg:          types.AWSWorkloadConfig{Sites: sites},
+		}
+		return awsHelmGrafana(ctx, noopOpt, "wl01-staging", "20250101", params, "8.0.0", withAlias)
+	}, pulumi.WithMocks("ptd-aws-workload-helm", "wl01-staging", mocks))
+	require.NoError(t, err)
+
+	chart := mocks.find("wl01-staging-20250101-grafana-helm-release")
+	require.NotNil(t, chart, "grafana HelmChart CR not created")
+	valuesContent := chart.Inputs["spec"].ObjectValue()["valuesContent"].StringValue()
+	var values map[string]interface{}
+	require.NoError(t, yamlv2.Unmarshal([]byte(valuesContent), &values))
+	return values["grafana.ini"].(map[interface{}]interface{})
+}
+
+func TestAwsHelmGrafanaAuthProxy(t *testing.T) {
+	t.Run("forward-auth enables proxy auth", func(t *testing.T) {
+		ini := grafanaChartINI(t, map[string]types.SiteConfig{
+			"main": {Spec: types.SiteConfigSpec{Domain: "example.com", UseTraefikForwardAuth: true}},
+		})
+
+		proxy, ok := ini["auth.proxy"].(map[interface{}]interface{})
+		require.True(t, ok, "auth.proxy should be set when forward-auth is enabled")
+		assert.Equal(t, true, proxy["enabled"])
+		assert.Equal(t, "X-Forwarded-User", proxy["header_name"])
+		assert.Equal(t, true, proxy["auto_sign_up"])
+		assert.Contains(t, ini, "auth")
+	})
+
+	t.Run("no forward-auth leaves proxy auth off", func(t *testing.T) {
+		ini := grafanaChartINI(t, map[string]types.SiteConfig{
+			"main": {Spec: types.SiteConfigSpec{Domain: "example.com"}},
+		})
+
+		assert.NotContains(t, ini, "auth.proxy", "proxy auth must not trust client headers without forward-auth")
+		assert.NotContains(t, ini, "auth")
+		assert.Contains(t, ini, "server")
+		assert.Contains(t, ini, "database")
+	})
+
+	t.Run("forward-auth on a non-main site leaves proxy auth off", func(t *testing.T) {
+		ini := grafanaChartINI(t, map[string]types.SiteConfig{
+			"main":  {Spec: types.SiteConfigSpec{Domain: "example.com"}},
+			"other": {Spec: types.SiteConfigSpec{Domain: "other.example.com", UseTraefikForwardAuth: true}},
+		})
+
+		assert.NotContains(t, ini, "auth.proxy")
+	})
+}
+
 // runAwsHelmKarpenterOverprovisioning invokes awsHelmKarpenterOverprovisioning in isolation.
 func runAwsHelmKarpenterOverprovisioning(t *testing.T, nodePools []types.KarpenterNodePool) *helmAWSMocks {
 	t.Helper()

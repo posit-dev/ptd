@@ -969,22 +969,27 @@ func awsHelmLoki(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundName
 		withAlias("kubernetes:helm.cattle.io/v1:HelmChart", resourceName))
 }
 
+// grafanaUsesForwardAuth reports whether Grafana sits behind traefik-forward-auth.
+// That is true only when the main site sets use_traefik_forward_auth: true; the
+// clusters step creates the forward-auth middlewares only for such sites.
+func grafanaUsesForwardAuth(sites map[string]types.SiteConfig) bool {
+	mainSite, ok := sites["main"]
+	return ok && mainSite.Spec.UseTraefikForwardAuth
+}
+
 // grafanaIngressValues builds the Grafana Helm ingress values.
 //
-// Grafana is routed through traefik-forward-auth only when the main site opts into it.
-// The forward-auth middlewares (kube-system-traefik-forward-auth-main and
-// -add-forwarded-headers) are created by the clusters step only when a site sets
-// use_traefik_forward_auth: true. Adding the annotation unconditionally leaves the
-// Grafana ingress referencing a non-existent middleware on workloads that don't enable
-// forward-auth, which makes Traefik invalidate the router (HTTP 404). Otherwise Grafana
-// authenticates with local accounts and the ingress should route straight through.
+// The forward-auth middleware annotation is added only when grafanaUsesForwardAuth is
+// true. Referencing the middlewares when they do not exist makes Traefik invalidate the
+// router (HTTP 404). Otherwise Grafana uses local accounts and the ingress routes
+// straight through.
 func grafanaIngressValues(domain string, sites map[string]types.SiteConfig) map[string]interface{} {
 	ingress := map[string]interface{}{
 		"enabled": true,
 		"hosts":   []interface{}{fmt.Sprintf("grafana.%s", domain)},
 		"path":    "/",
 	}
-	if mainSite, ok := sites["main"]; ok && mainSite.Spec.UseTraefikForwardAuth {
+	if grafanaUsesForwardAuth(sites) {
 		ingress["annotations"] = map[string]interface{}{
 			"traefik.ingress.kubernetes.io/router.middlewares": "kube-system-traefik-forward-auth-add-forwarded-headers@kubernetescrd,kube-system-traefik-forward-auth-main@kubernetescrd",
 		}
@@ -1005,15 +1010,6 @@ func awsHelmGrafana(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundN
 			"root_url":            fmt.Sprintf("https://grafana.%s", domain),
 			"serve_from_sub_path": false,
 		},
-		"auth.proxy": map[string]interface{}{
-			"enabled":         true,
-			"header_name":     "X-Forwarded-User",
-			"header_property": "username",
-			"auto_sign_up":    true,
-		},
-		"auth": map[string]interface{}{
-			"disable_signout_menu": true,
-		},
 		"database": map[string]interface{}{
 			"url":      "${PTD_DATABASE_URL}",
 			"ssl_mode": "require",
@@ -1021,6 +1017,20 @@ func awsHelmGrafana(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundN
 		"users": map[string]interface{}{
 			"auto_assign_org_role": "Editor",
 		},
+	}
+	// Proxy auth trusts X-Forwarded-User, so enable it only when traefik-forward-auth
+	// sets that header. Without forward-auth a client could send the header itself
+	// and sign in as any user; Grafana falls back to local accounts instead.
+	if grafanaUsesForwardAuth(params.cfg.Sites) {
+		iniCfg["auth.proxy"] = map[string]interface{}{
+			"enabled":         true,
+			"header_name":     "X-Forwarded-User",
+			"header_property": "username",
+			"auto_sign_up":    true,
+		}
+		iniCfg["auth"] = map[string]interface{}{
+			"disable_signout_menu": true,
+		}
 	}
 	if !thirdParty {
 		iniCfg["analytics"] = map[string]interface{}{
