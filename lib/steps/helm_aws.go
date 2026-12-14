@@ -579,6 +579,8 @@ func awsHelmTraefik(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundN
 		return fmt.Errorf("helm: failed to create traefik priority class: %w", err)
 	}
 
+	trustedIPs := []interface{}{awsWorkloadVPCCIDR(params.compoundName, params.cfg)}
+
 	traefikValues := map[string]interface{}{
 		"image": map[string]interface{}{
 			"registry": "ghcr.io/traefik",
@@ -629,6 +631,17 @@ func awsHelmTraefik(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundN
 			"traefik": map[string]interface{}{
 				"expose":   map[string]interface{}{"default": true},
 				"nodePort": 32090,
+			},
+			// The ALB terminates TLS and forwards plain HTTP to this NodePort. Without
+			// trusting the VPC as a forwarded-header source, Traefik discards the ALB's
+			// X-Forwarded-Proto: https and rewrites it to http, so backends that build
+			// absolute URLs from it emit http:// links. Trust only the workload VPC CIDR
+			// (the ALB's source range); websecure gets the same setting for consistency.
+			"web": map[string]interface{}{
+				"forwardedHeaders": map[string]interface{}{"trustedIPs": trustedIPs},
+			},
+			"websecure": map[string]interface{}{
+				"forwardedHeaders": map[string]interface{}{"trustedIPs": trustedIPs},
 			},
 		},
 		// chart 41 moved the service type under service.spec. The chart does not

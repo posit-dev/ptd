@@ -183,23 +183,7 @@ func (s *PersistentStep) runAWSInlineGo(ctx context.Context, creds types.Credent
 	requiredTags["posit.team/environment"] = environment
 	requiredTags["posit.team/managed-by"] = persistentManagedByValue
 
-	// Resolve VPC CIDR (mirrors AWSWorkload.vpc_cidr: provisioned_vpc.cidr →
-	// vpc_cidr → derived 10.<octet>.0.0/16). The derived form is computed from a
-	// char-sum of the fully-qualified name when neither is set.
-	vpcCIDR := ""
-	switch {
-	case cfg.ProvisionedVpc != nil:
-		vpcCIDR = cfg.ProvisionedVpc.Cidr
-	case cfg.VpcCidr != "":
-		vpcCIDR = cfg.VpcCidr
-	default:
-		octet := 0
-		for _, c := range compoundName {
-			octet += int(c)
-		}
-		octet %= 255
-		vpcCIDR = fmt.Sprintf("10.%d.0.0/16", octet)
-	}
+	vpcCIDR := awsWorkloadVPCCIDR(compoundName, cfg)
 
 	params := awsWorkloadPersistentParams{
 		compoundName:             compoundName,
@@ -1965,6 +1949,27 @@ func (s *PersistentStep) runAWSControlRoomInlineGo(ctx context.Context, creds ty
 		return err
 	}
 	return s.runPersistentStack(ctx, stack, creds)
+}
+
+// awsWorkloadVPCCIDR resolves a workload's VPC CIDR (mirrors AWSWorkload.vpc_cidr:
+// provisioned_vpc.cidr -> vpc_cidr -> derived 10.<octet>.0.0/16). The derived form
+// is computed from a char-sum of the fully-qualified name when neither is set.
+// Shared by the persistent step (security group rules) and the helm step (Traefik
+// forwarded-header trust) so both agree on the same CIDR.
+func awsWorkloadVPCCIDR(compoundName string, cfg types.AWSWorkloadConfig) string {
+	switch {
+	case cfg.ProvisionedVpc != nil:
+		return cfg.ProvisionedVpc.Cidr
+	case cfg.VpcCidr != "":
+		return cfg.VpcCidr
+	default:
+		octet := 0
+		for _, c := range compoundName {
+			octet += int(c)
+		}
+		octet %= 255
+		return fmt.Sprintf("10.%d.0.0/16", octet)
+	}
 }
 
 // controlRoomVPCCIDR derives the control-room VPC CIDR (10.<octet>.0.0/16) where
