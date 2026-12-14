@@ -320,7 +320,7 @@ func assertTraefikTrustedIPs(t *testing.T, values map[string]interface{}, want [
 
 func TestAwsHelmTraefikForwardedHeadersVpcCidr(t *testing.T) {
 	mocks := runAwsHelmTraefikWithConfig(t, 2, types.AWSWorkloadConfig{VpcCidr: "10.42.0.0/16"})
-	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{"10.42.0.0/16"})
+	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{"10.42.0.0/16", calicoPodCIDR})
 }
 
 func TestAwsHelmTraefikForwardedHeadersProvisionedVpc(t *testing.T) {
@@ -330,7 +330,7 @@ func TestAwsHelmTraefikForwardedHeadersProvisionedVpc(t *testing.T) {
 		ProvisionedVpc: &types.AWSProvisionedVpc{VpcID: "vpc-123", Cidr: "172.20.0.0/16"},
 	}
 	mocks := runAwsHelmTraefikWithConfig(t, 2, cfg)
-	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{"172.20.0.0/16"})
+	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{"172.20.0.0/16", calicoPodCIDR})
 }
 
 func TestAwsHelmTraefikForwardedHeadersDerivedCidr(t *testing.T) {
@@ -338,5 +338,5 @@ func TestAwsHelmTraefikForwardedHeadersDerivedCidr(t *testing.T) {
 	mocks := runAwsHelmTraefik(t, 2)
 	want := awsWorkloadVPCCIDR("wl01-staging", types.AWSWorkloadConfig{})
 	assert.Regexp(t, `^10\.\d+\.0\.0/16$`, want)
-	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{want})
+	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{want, calicoPodCIDR})
 }

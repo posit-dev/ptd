@@ -70,6 +70,11 @@ func calicoComponentOverride(containers ...pulumi.Input) pulumi.Map {
 	}
 }
 
+// calicoPodCIDR is the Calico IP pool for workload pods. Traffic that kube-proxy
+// forwards between nodes (e.g. ALB -> NodePort on one node -> Traefik pod on another)
+// arrives from a node's VXLAN tunnel address in this range.
+const calicoPodCIDR = "172.16.0.0/16"
+
 // deployTigeraOperator ports python-pulumi/src/ptd/pulumi_resources/tigera_operator.py
 // (the ptd:TigeraOperator nested ComponentResource created by
 // aws_workload_eks.py:_define_tigera_operator). It installs the Calico/Tigera CNI:
@@ -153,7 +158,7 @@ func deployTigeraOperator(
 					"ipPools": pulumi.Array{
 						pulumi.Map{
 							"blockSize":     pulumi.Int(26),
-							"cidr":          pulumi.String("172.16.0.0/16"),
+							"cidr":          pulumi.String(calicoPodCIDR),
 							"encapsulation": pulumi.String("VXLAN"),
 							"natOutgoing":   pulumi.String("Enabled"),
 							"nodeSelector":  pulumi.String("all()"),
