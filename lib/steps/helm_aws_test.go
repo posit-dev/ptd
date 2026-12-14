@@ -393,6 +393,14 @@ func TestAwsHelmTraefikForwardedHeadersProvisionedVpc(t *testing.T) {
 	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{"172.20.0.0/16", calicoPodCIDR})
 }
 
+func TestAwsHelmTraefikForwardedHeadersEmptyProvisionedCidr(t *testing.T) {
+	// A provisioned VPC with no cidr must not put an empty entry in trustedIPs;
+	// only the pod CIDR is trusted.
+	cfg := types.AWSWorkloadConfig{ProvisionedVpc: &types.AWSProvisionedVpc{VpcID: "vpc-123"}}
+	mocks := runAwsHelmTraefikWithConfig(t, 2, cfg)
+	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{calicoPodCIDR})
+}
+
 func TestAwsHelmTraefikForwardedHeadersDerivedCidr(t *testing.T) {
 	// With neither set, the CIDR is derived from the compound name, matching persistent.
 	mocks := runAwsHelmTraefik(t, 2)

@@ -579,7 +579,13 @@ func awsHelmTraefik(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundN
 		return fmt.Errorf("helm: failed to create traefik priority class: %w", err)
 	}
 
-	trustedIPs := []interface{}{awsWorkloadVPCCIDR(params.compoundName, params.cfg), calicoPodCIDR}
+	// provisioned_vpc.cidr is not validated at parse time; an empty entry would render
+	// as an invalid trustedIPs flag and can keep Traefik from starting, so skip it.
+	trustedIPs := []interface{}{}
+	if vpcCIDR := awsWorkloadVPCCIDR(params.compoundName, params.cfg); vpcCIDR != "" {
+		trustedIPs = append(trustedIPs, vpcCIDR)
+	}
+	trustedIPs = append(trustedIPs, calicoPodCIDR)
 
 	traefikValues := map[string]interface{}{
 		"image": map[string]interface{}{
