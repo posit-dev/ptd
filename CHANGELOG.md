@@ -1,3 +1,13 @@
+## [1.46.2](https://github.com/posit-dev/ptd/compare/v1.46.1...v1.46.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **helm:** also trust the Calico pod CIDR for Traefik forwarded headers ([95502ba](https://github.com/posit-dev/ptd/commit/95502baa3846812dbde6b036cf749270932762ec))
+* **helm:** enable Grafana proxy auth only behind forward-auth ([a7dee39](https://github.com/posit-dev/ptd/commit/a7dee39fe5a1d69584ecfa3d6188ab373fe5de9f))
+* **helm:** skip an empty VPC CIDR in Traefik trustedIPs ([8d27373](https://github.com/posit-dev/ptd/commit/8d27373aa050f5cf7aa2ef3885e9f2ad5ae6a780))
+* **helm:** trust ALB forwarded headers on AWS workload Traefik ([850b74a](https://github.com/posit-dev/ptd/commit/850b74a2b075d4bfd6f7aef5a7df019d73beb157))
+
 ## [1.46.1](https://github.com/posit-dev/ptd/compare/v1.46.0...v1.46.1) (2026-12-09)
 
 
