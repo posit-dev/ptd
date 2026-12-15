@@ -43,6 +43,12 @@ func (m *helmAWSMocks) find(name string) *pulumi.MockResourceArgs {
 // runAwsHelmTraefik invokes awsHelmTraefik in isolation with no-op providers/aliases.
 func runAwsHelmTraefik(t *testing.T, replicas int) *helmAWSMocks {
 	t.Helper()
+	return runAwsHelmTraefikWithConfig(t, replicas, types.AWSWorkloadConfig{})
+}
+
+// runAwsHelmTraefikWithConfig is runAwsHelmTraefik with an explicit workload config.
+func runAwsHelmTraefikWithConfig(t *testing.T, replicas int, cfg types.AWSWorkloadConfig) *helmAWSMocks {
+	t.Helper()
 	mocks := &helmAWSMocks{}
 	noopOpt := pulumi.Aliases(nil)
 	withAlias := func(string, string) pulumi.ResourceOption { return pulumi.Aliases(nil) }
@@ -51,7 +57,7 @@ func runAwsHelmTraefik(t *testing.T, replicas int) *helmAWSMocks {
 			compoundName: "wl01-staging",
 			trueName:     "wl01",
 			environment:  "staging",
-			cfg:          types.AWSWorkloadConfig{},
+			cfg:          cfg,
 		}
 		return awsHelmTraefik(ctx, noopOpt, "wl01-staging", "20250101", params, "100", "41.6.0", replicas, withAlias)
 	}, pulumi.WithMocks("ptd-aws-workload-helm", "wl01-staging", mocks))
@@ -242,6 +248,66 @@ func TestGrafanaIngressValues(t *testing.T) {
 	})
 }
 
+// grafanaChartINI runs awsHelmGrafana in isolation and returns the rendered grafana.ini values.
+func grafanaChartINI(t *testing.T, sites map[string]types.SiteConfig) map[interface{}]interface{} {
+	t.Helper()
+	mocks := &helmAWSMocks{}
+	noopOpt := pulumi.Aliases(nil)
+	withAlias := func(string, string) pulumi.ResourceOption { return pulumi.Aliases(nil) }
+	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+		params := awsHelmParams{
+			compoundName: "wl01-staging",
+			trueName:     "wl01",
+			environment:  "staging",
+			cfg:          types.AWSWorkloadConfig{Sites: sites},
+		}
+		return awsHelmGrafana(ctx, noopOpt, "wl01-staging", "20250101", params, "8.0.0", withAlias)
+	}, pulumi.WithMocks("ptd-aws-workload-helm", "wl01-staging", mocks))
+	require.NoError(t, err)
+
+	chart := mocks.find("wl01-staging-20250101-grafana-helm-release")
+	require.NotNil(t, chart, "grafana HelmChart CR not created")
+	valuesContent := chart.Inputs["spec"].ObjectValue()["valuesContent"].StringValue()
+	var values map[string]interface{}
+	require.NoError(t, yamlv2.Unmarshal([]byte(valuesContent), &values))
+	return values["grafana.ini"].(map[interface{}]interface{})
+}
+
+func TestAwsHelmGrafanaAuthProxy(t *testing.T) {
+	t.Run("forward-auth enables proxy auth", func(t *testing.T) {
+		ini := grafanaChartINI(t, map[string]types.SiteConfig{
+			"main": {Spec: types.SiteConfigSpec{Domain: "example.com", UseTraefikForwardAuth: true}},
+		})
+
+		proxy, ok := ini["auth.proxy"].(map[interface{}]interface{})
+		require.True(t, ok, "auth.proxy should be set when forward-auth is enabled")
+		assert.Equal(t, true, proxy["enabled"])
+		assert.Equal(t, "X-Forwarded-User", proxy["header_name"])
+		assert.Equal(t, true, proxy["auto_sign_up"])
+		assert.Contains(t, ini, "auth")
+	})
+
+	t.Run("no forward-auth leaves proxy auth off", func(t *testing.T) {
+		ini := grafanaChartINI(t, map[string]types.SiteConfig{
+			"main": {Spec: types.SiteConfigSpec{Domain: "example.com"}},
+		})
+
+		assert.NotContains(t, ini, "auth.proxy", "proxy auth must not trust client headers without forward-auth")
+		assert.NotContains(t, ini, "auth")
+		assert.Contains(t, ini, "server")
+		assert.Contains(t, ini, "database")
+	})
+
+	t.Run("forward-auth on a non-main site leaves proxy auth off", func(t *testing.T) {
+		ini := grafanaChartINI(t, map[string]types.SiteConfig{
+			"main":  {Spec: types.SiteConfigSpec{Domain: "example.com"}},
+			"other": {Spec: types.SiteConfigSpec{Domain: "other.example.com", UseTraefikForwardAuth: true}},
+		})
+
+		assert.NotContains(t, ini, "auth.proxy")
+	})
+}
+
 // runAwsHelmKarpenterOverprovisioning invokes awsHelmKarpenterOverprovisioning in isolation.
 func runAwsHelmKarpenterOverprovisioning(t *testing.T, nodePools []types.KarpenterNodePool) *helmAWSMocks {
 	t.Helper()
@@ -282,4 +348,63 @@ func TestAwsHelmKarpenterOverprovisioningImage(t *testing.T) {
 		overprovisioningImage(t, mocks, "wl01-staging-20250101-custom-pool-overprovisioning"))
 	assert.Equal(t, defaultOverprovisioningImage,
 		overprovisioningImage(t, mocks, "wl01-staging-20250101-empty-pool-overprovisioning"))
+}
+
+// traefikChartValues unmarshals the Traefik HelmChart CR's valuesContent for inspection.
+func traefikChartValues(t *testing.T, mocks *helmAWSMocks) map[string]interface{} {
+	t.Helper()
+	chart := mocks.find("wl01-staging-20250101-traefik-helm-release")
+	require.NotNil(t, chart, "traefik HelmChart CR not created")
+	valuesContent := chart.Inputs["spec"].ObjectValue()["valuesContent"].StringValue()
+	var values map[string]interface{}
+	require.NoError(t, yamlv2.Unmarshal([]byte(valuesContent), &values))
+	return values
+}
+
+// assertTraefikTrustedIPs checks ports.<entrypoint>.forwardedHeaders.trustedIPs.
+func assertTraefikTrustedIPs(t *testing.T, values map[string]interface{}, want []interface{}) {
+	t.Helper()
+	ports := values["ports"].(map[interface{}]interface{})
+	for _, ep := range []string{"web", "websecure"} {
+		port, ok := ports[ep].(map[interface{}]interface{})
+		require.True(t, ok, "ports.%s missing", ep)
+		fh, ok := port["forwardedHeaders"].(map[interface{}]interface{})
+		require.True(t, ok, "ports.%s.forwardedHeaders missing", ep)
+		assert.Equal(t, want, fh["trustedIPs"], "ports.%s.forwardedHeaders.trustedIPs", ep)
+		assert.NotContains(t, fh, "insecure", "ports.%s must not trust all sources", ep)
+	}
+	// The traefik (dashboard) port is unchanged.
+	tp := ports["traefik"].(map[interface{}]interface{})
+	assert.Equal(t, 32090, tp["nodePort"])
+}
+
+func TestAwsHelmTraefikForwardedHeadersVpcCidr(t *testing.T) {
+	mocks := runAwsHelmTraefikWithConfig(t, 2, types.AWSWorkloadConfig{VpcCidr: "10.42.0.0/16"})
+	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{"10.42.0.0/16", calicoPodCIDR})
+}
+
+func TestAwsHelmTraefikForwardedHeadersProvisionedVpc(t *testing.T) {
+	// A provisioned (existing) VPC CIDR wins over vpc_cidr.
+	cfg := types.AWSWorkloadConfig{
+		VpcCidr:        "10.42.0.0/16",
+		ProvisionedVpc: &types.AWSProvisionedVpc{VpcID: "vpc-123", Cidr: "172.20.0.0/16"},
+	}
+	mocks := runAwsHelmTraefikWithConfig(t, 2, cfg)
+	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{"172.20.0.0/16", calicoPodCIDR})
+}
+
+func TestAwsHelmTraefikForwardedHeadersEmptyProvisionedCidr(t *testing.T) {
+	// A provisioned VPC with no cidr must not put an empty entry in trustedIPs;
+	// only the pod CIDR is trusted.
+	cfg := types.AWSWorkloadConfig{ProvisionedVpc: &types.AWSProvisionedVpc{VpcID: "vpc-123"}}
+	mocks := runAwsHelmTraefikWithConfig(t, 2, cfg)
+	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{calicoPodCIDR})
+}
+
+func TestAwsHelmTraefikForwardedHeadersDerivedCidr(t *testing.T) {
+	// With neither set, the CIDR is derived from the compound name, matching persistent.
+	mocks := runAwsHelmTraefik(t, 2)
+	want := awsWorkloadVPCCIDR("wl01-staging", types.AWSWorkloadConfig{})
+	assert.Regexp(t, `^10\.\d+\.0\.0/16$`, want)
+	assertTraefikTrustedIPs(t, traefikChartValues(t, mocks), []interface{}{want, calicoPodCIDR})
 }

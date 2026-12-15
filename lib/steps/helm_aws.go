@@ -579,6 +579,14 @@ func awsHelmTraefik(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundN
 		return fmt.Errorf("helm: failed to create traefik priority class: %w", err)
 	}
 
+	// provisioned_vpc.cidr is not validated at parse time; an empty entry would render
+	// as an invalid trustedIPs flag and can keep Traefik from starting, so skip it.
+	trustedIPs := []interface{}{}
+	if vpcCIDR := awsWorkloadVPCCIDR(params.compoundName, params.cfg); vpcCIDR != "" {
+		trustedIPs = append(trustedIPs, vpcCIDR)
+	}
+	trustedIPs = append(trustedIPs, calicoPodCIDR)
+
 	traefikValues := map[string]interface{}{
 		"image": map[string]interface{}{
 			"registry": "ghcr.io/traefik",
@@ -629,6 +637,19 @@ func awsHelmTraefik(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundN
 			"traefik": map[string]interface{}{
 				"expose":   map[string]interface{}{"default": true},
 				"nodePort": 32090,
+			},
+			// The ALB terminates TLS and forwards plain HTTP to this NodePort. Without
+			// trusting the VPC as a forwarded-header source, Traefik discards the ALB's
+			// X-Forwarded-Proto: https and rewrites it to http, so backends that build
+			// absolute URLs from it emit http:// links. Trust the workload VPC CIDR (the
+			// ALB and node addresses) and the Calico pod CIDR: with externalTrafficPolicy
+			// Cluster, a request that lands on a node without a Traefik pod is SNATed to that
+			// node's VXLAN tunnel address. websecure gets the same setting for consistency.
+			"web": map[string]interface{}{
+				"forwardedHeaders": map[string]interface{}{"trustedIPs": trustedIPs},
+			},
+			"websecure": map[string]interface{}{
+				"forwardedHeaders": map[string]interface{}{"trustedIPs": trustedIPs},
 			},
 		},
 		// chart 41 moved the service type under service.spec. The chart does not
@@ -954,22 +975,27 @@ func awsHelmLoki(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundName
 		withAlias("kubernetes:helm.cattle.io/v1:HelmChart", resourceName))
 }
 
+// grafanaUsesForwardAuth reports whether Grafana sits behind traefik-forward-auth.
+// That is true only when the main site sets use_traefik_forward_auth: true; the
+// clusters step creates the forward-auth middlewares only for such sites.
+func grafanaUsesForwardAuth(sites map[string]types.SiteConfig) bool {
+	mainSite, ok := sites["main"]
+	return ok && mainSite.Spec.UseTraefikForwardAuth
+}
+
 // grafanaIngressValues builds the Grafana Helm ingress values.
 //
-// Grafana is routed through traefik-forward-auth only when the main site opts into it.
-// The forward-auth middlewares (kube-system-traefik-forward-auth-main and
-// -add-forwarded-headers) are created by the clusters step only when a site sets
-// use_traefik_forward_auth: true. Adding the annotation unconditionally leaves the
-// Grafana ingress referencing a non-existent middleware on workloads that don't enable
-// forward-auth, which makes Traefik invalidate the router (HTTP 404). Otherwise Grafana
-// authenticates with local accounts and the ingress should route straight through.
+// The forward-auth middleware annotation is added only when grafanaUsesForwardAuth is
+// true. Referencing the middlewares when they do not exist makes Traefik invalidate the
+// router (HTTP 404). Otherwise Grafana uses local accounts and the ingress routes
+// straight through.
 func grafanaIngressValues(domain string, sites map[string]types.SiteConfig) map[string]interface{} {
 	ingress := map[string]interface{}{
 		"enabled": true,
 		"hosts":   []interface{}{fmt.Sprintf("grafana.%s", domain)},
 		"path":    "/",
 	}
-	if mainSite, ok := sites["main"]; ok && mainSite.Spec.UseTraefikForwardAuth {
+	if grafanaUsesForwardAuth(sites) {
 		ingress["annotations"] = map[string]interface{}{
 			"traefik.ingress.kubernetes.io/router.middlewares": "kube-system-traefik-forward-auth-add-forwarded-headers@kubernetescrd,kube-system-traefik-forward-auth-main@kubernetescrd",
 		}
@@ -990,15 +1016,6 @@ func awsHelmGrafana(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundN
 			"root_url":            fmt.Sprintf("https://grafana.%s", domain),
 			"serve_from_sub_path": false,
 		},
-		"auth.proxy": map[string]interface{}{
-			"enabled":         true,
-			"header_name":     "X-Forwarded-User",
-			"header_property": "username",
-			"auto_sign_up":    true,
-		},
-		"auth": map[string]interface{}{
-			"disable_signout_menu": true,
-		},
 		"database": map[string]interface{}{
 			"url":      "${PTD_DATABASE_URL}",
 			"ssl_mode": "require",
@@ -1006,6 +1023,20 @@ func awsHelmGrafana(ctx *pulumi.Context, k8sOpt pulumi.ResourceOption, compoundN
 		"users": map[string]interface{}{
 			"auto_assign_org_role": "Editor",
 		},
+	}
+	// Proxy auth trusts X-Forwarded-User, so enable it only when traefik-forward-auth
+	// sets that header. Without forward-auth a client could send the header itself
+	// and sign in as any user; Grafana falls back to local accounts instead.
+	if grafanaUsesForwardAuth(params.cfg.Sites) {
+		iniCfg["auth.proxy"] = map[string]interface{}{
+			"enabled":         true,
+			"header_name":     "X-Forwarded-User",
+			"header_property": "username",
+			"auto_sign_up":    true,
+		}
+		iniCfg["auth"] = map[string]interface{}{
+			"disable_signout_menu": true,
+		}
 	}
 	if !thirdParty {
 		iniCfg["analytics"] = map[string]interface{}{
