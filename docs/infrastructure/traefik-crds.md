@@ -34,7 +34,7 @@ this CRD Chart".
 
 It is also already behind. The final `traefik-crds` release tracks the chart
 40.0.0 era, and its `middlewares` CRD is missing `errors.errorRequestHeaders`,
-which chart 41.6.0 ships. Pinning a frozen, lagging chart would reintroduce
+which chart 42.4.3 ships. Pinning a frozen, lagging chart would reintroduce
 exactly the drift we are trying to remove.
 
 ## Fix: vendor the CRDs
@@ -93,7 +93,7 @@ to in-place updates of the objects that are already there.
 The vendored CRDs must move with the chart. When you change `traefik_version`:
 
 ```bash
-just refresh-traefik-crds <chart-version>   # e.g. just refresh-traefik-crds 41.6.0
+just refresh-traefik-crds <chart-version>   # e.g. just refresh-traefik-crds 42.4.3
 ```
 
 The recipe pulls and unpacks the chart, then copies its `crds/traefik.io_*.yaml`

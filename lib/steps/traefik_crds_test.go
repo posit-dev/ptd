@@ -16,7 +16,7 @@ func TestTraefikCRDManifest(t *testing.T) {
 	// Pinned deliberately rather than derived from the embedded directory: if a
 	// refresh silently adds or drops a CRD, deriving the expected count from the
 	// same files would move with it and assert nothing. 10 is the traefik.io CRD
-	// count as of chart 41.6.0, so a change here should be a conscious update.
+	// count as of chart 42.4.3, so a change here should be a conscious update.
 	docs := strings.Split(manifest, "---\n")
 	require.Len(t, docs, 10, "expected the 10 vendored traefik.io CRDs")
 
