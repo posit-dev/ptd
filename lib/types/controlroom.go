@@ -188,5 +188,5 @@ func (c AWSControlRoomConfig) MimirVersionOrDefault() string {
 
 // TraefikVersionOrDefault resolves the traefik chart version.
 func (c AWSControlRoomConfig) TraefikVersionOrDefault() string {
-	return crStringDefault(c.TraefikVersion, "41.6.0")
+	return crStringDefault(c.TraefikVersion, "42.4.3")
 }
